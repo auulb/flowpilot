@@ -1,0 +1,25 @@
+{
+  "name": "flowpilot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FlowPilot - AI 工作流赋能平台（外贸/制造企业 AI 落地中台）",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "next": "^16.5.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.2.2",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.14",
+    "typescript": "^5.7.2"
+  }
+}
