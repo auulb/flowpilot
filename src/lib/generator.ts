@@ -87,16 +87,66 @@ function genSolution(p: GenPayload): string {
 /* ------------------------------- 会议纪要 ------------------------------- */
 const ACTION_HINT = /(负责|跟进|落实|确认|安排|推进|需要|要求|尽快|下周|本周|月底|之前|完成|对接|反馈|提交|整理|对接)/;
 const DECISION_HINT = /(决定|确定|通过|拍板|同意|结论|主推|定为|预算|优先|定了)/;
-const OWNER_HINT = /([\u4e00-\u9fa5]{2,3})(?:负责|跟进|落实|来|去|对接|确认|整理|提交|安排)/;
-const EXPLICIT_OWNER = /(?:由|让|请|安排)([\u4e00-\u9fa5]{2,3})(?:负责|跟进|落实|来|去|对接|确认|整理|提交|安排)/;
-const DATE_HINT = /(\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\d{1,2}\/\d{1,2}|本周[一二三四五六日天]|下周[一二三四五六日天]|月底|月初|\d{4}-\d{2}-\d{2}|尽快)/;
-const DEPT_PREFIX = /^[采销市财行设运质仓工技营]/;
+/** 显式指派：由/让/请/安排 + X + 动作 */
+const EXPLICIT_OWNER = /(?:由|让|请|安排)([\u4e00-\u9fa5]{2,8}?)(?:负责|牵头|跟进|落实|对接|确认|整理|提交|安排|来|去)/;
+/** 兜底：动作词前 2-4 字 */
+const OWNER_HINT = /([\u4e00-\u9fa5]{2,4})(?:负责|跟进|落实|对接|确认|整理|提交|安排|牵头)/;
+const DATE_HINT = /(\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\d{1,2}\/\d{1,2}|本周[一二三四五六日天]|下周[一二三四五六日天]|月底|月初|\d{4}-\d{2}-\d{2}|尽快|本周|下周|本月|下月)/;
 
-/** 「采购张卫负责…」要纠正成「张卫」，不能把部门字带进人名 */
+/** 部门级字（采购/市场/销售/财务…的首字集合），用于剥离粘在人名前的部门残留 */
+const DEPT_CHARS = /^[采购市销财务行人事设运营品质仓工技生]/;
+/** 以「部/组/科…」结尾的是组织而非人名，不能削 */
+const ORG_SUFFIX = /(部|组|科|处|室|中心|团队)$/;
+
+/** 参会人名单，用于优先精确匹配（比正则瞎猜靠谱得多） */
+function parseNames(participants: string): string[] {
+  return participants
+    .split(/[、,，;；/\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2 && s.length <= 4);
+}
+
+/** 把抽取到的片段规整成「人名」或「部门」：「采购张卫」→张卫，「场部」→市场部 */
 function cleanOwner(raw: string): string {
   let s = raw.trim();
-  if (s.length === 3 && DEPT_PREFIX.test(s)) s = s.slice(1);
+  if (!s) return "待定";
+  // 组织名整体保留（市场部 / 供应链中心），只补回被误削的首字
+  if (ORG_SUFFIX.test(s)) {
+    if (s.length === 2 && !["市场", "销售", "采购"].includes(s)) {
+      const expand: Record<string, string> = { 场部: "市场部", 售部: "销售部", 购部: "采购部" };
+      if (expand[s]) return expand[s];
+    }
+    return s;
+  }
+  // 「购张卫」这类：长度 3 且首字是部门字 → 去掉首字
+  if (s.length === 3 && DEPT_CHARS.test(s)) s = s.slice(1);
+  // 「采购张卫」这类：前两字是部门词 → 去掉前两字
+  if (s.length === 4 && /^(采购|市场|销售|财务|行政|人事|运营|品质)/.test(s)) s = s.slice(2);
   return s || "待定";
+}
+
+/** 判断一行的负责人：先看参会人，再看显式指派，最后才兜底猜 */
+function pickOwner(line: string, names: string[]): string {
+  let hit: { name: string; idx: number } | null = null;
+  for (const n of names) {
+    const idx = line.indexOf(n);
+    if (idx < 0) continue;
+    if (!hit || idx < hit.idx || (idx === hit.idx && n.length > hit.name.length)) {
+      hit = { name: n, idx };
+    }
+  }
+  if (hit) return hit.name;
+
+  const explicit = line.match(EXPLICIT_OWNER)?.[1];
+  if (explicit) return cleanOwner(explicit);
+
+  const at = line.match(/@([\u4e00-\u9fa5]{2,3})/)?.[1];
+  if (at) return cleanOwner(at);
+
+  const loose = line.match(OWNER_HINT)?.[1];
+  if (loose) return cleanOwner(loose);
+
+  return "待定";
 }
 
 function genMinutes(p: GenPayload): string {
@@ -108,26 +158,27 @@ function genMinutes(p: GenPayload): string {
     .map((l) => l.trim())
     .filter((l) => l.length > 4);
 
+  const names = parseNames(participants);
+
   const decisions: string[] = [];
   const actions: { owner: string; task: string; due: string }[] = [];
   const topics: string[] = [];
 
   for (const line of lines) {
-    const clean = line.replace(/^[-\d.、\s]+/, "");
+    let clean = line.replace(/^[-\d.、\s]+/, "");
+    // 去掉发言人口吻的前缀：「王总：Q1 主推…」→「Q1 主推…」
+    const speaker = names.find((n) => clean.startsWith(`${n}：`) || clean.startsWith(`${n}:`));
+    if (speaker) clean = clean.slice(speaker.length + 1).trim();
+
     if (DECISION_HINT.test(clean)) {
       decisions.push(clean.slice(0, 90));
     }
     if (ACTION_HINT.test(clean)) {
-      const owner = cleanOwner(
-        clean.match(EXPLICIT_OWNER)?.[1] ||
-          clean.match(/@([\u4e00-\u9fa5]{2,3})/)?.[1] ||
-          clean.match(OWNER_HINT)?.[1] ||
-          "待定"
-      );
+      const owner = pickOwner(clean, names);
       const due = clean.match(DATE_HINT)?.[1] || "待定";
       actions.push({ owner, task: clean.slice(0, 80), due });
     }
-    if (/问题|风险|卡点|延期|投诉|缺/.test(clean) && topics.length < 6) {
+    if (/问题|风险|卡点|延期|投诉|缺|瓶颈/.test(clean) && topics.length < 6) {
       topics.push(clean.slice(0, 80));
     }
   }
@@ -146,7 +197,9 @@ function genMinutes(p: GenPayload): string {
     `## 一、议题与讨论要点`,
     ...(topics.length
       ? topics.map((t, i) => `${i + 1}. ${t}`)
-      : ["1. 会上未识别到明确的问题描述，建议补充会议背景再生成。"]),
+      : decisions.length
+        ? decisions.slice(0, 3).map((d, i) => `${i + 1}. ${d}（已达成一致，无待议分歧）`)
+        : ["1. 会上未识别到明确的问题描述，建议补充会议背景再生成。"]),
     ``,
     `## 二、会议决议`,
     ...(decisions.length
